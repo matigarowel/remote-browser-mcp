@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Full Chromium Browser</title>
+  <style>
+    :root { color-scheme: dark; --bg:#202124; --text:#f1f3f4; }
+    * { box-sizing:border-box; }
+    html, body { height:100%; margin:0; overflow:hidden; }
+    body { background:var(--bg); color:var(--text); font:14px/1.4 system-ui,-apple-system,sans-serif; }
+    #browser-frame { width:100%; height:100%; border:0; display:block; background:#000; }
+  </style>
+</head>
+<body>
+  <iframe
+    id="browser-frame"
+    title="Full Chromium browser"
+    allow="clipboard-read; clipboard-write; fullscreen"
+  ></iframe>
+  <script src="/viewer-config.js"></script>
+  <script>
+    const fallback = `${location.protocol}//${location.hostname}:6080/browser.html`;
+    const url = window.__BROWSER_VNC_URL__ || fallback;
+    const separator = url.includes('?') ? '&' : '?';
+    document.getElementById('browser-frame').src =
+      `${url}${separator}autoconnect=true&resize=scale&show_dot=false&view_only=false&bell=false&clipboard=false&cache=${Date.now()}`;
+  </script>
+</body>
+</html>

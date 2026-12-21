@@ -1,0 +1,33 @@
+
+/* Dedicated browser mode: hide noVNC controls and use the full canvas. */
+#noVNC_control_bar,
+#noVNC_control_bar_anchor,
+#noVNC_control_bar_handle,
+#noVNC_control_bar_hint,
+#noVNC_transition_text {
+  display: none !important;
+}
+
+#noVNC_container {
+  cursor: default;
+}
+
+#noVNC_hidden_ui {
+  display: none !important;
+}
+
+#noVNC_screen,
+#noVNC_canvas {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: fill;
+  border: 0 !important;
+  outline: 0 !important;
+  margin: 0 !important;
+}
+
+html, body,
+#noVNC_container,
+#noVNC_canvas {
+  background: #202124 !important;
+}

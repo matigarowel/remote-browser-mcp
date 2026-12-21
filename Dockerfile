@@ -1,0 +1,30 @@
+FROM mcr.microsoft.com/playwright:v1.58.2-noble
+
+WORKDIR /app
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+      xvfb x11vnc novnc websockify x11-utils x11-xserver-utils && \
+    rm -rf /var/lib/apt/lists/*
+
+COPY package.json ./
+
+RUN npm install --omit=dev
+
+COPY server.js ./
+COPY start.sh ./
+COPY public ./public
+COPY public/bare-vnc.html /usr/share/novnc/browser.html
+COPY novnc-custom.css /tmp/novnc-custom.css
+# COPY rfb.js /usr/share/novnc/core/rfb.js
+
+RUN cat /tmp/novnc-custom.css >> /usr/share/novnc/app/styles/base.css && \
+    sed -i "s/document.getElementById('noVNC_fullscreen_button')/document.getElementById('noVNC_fullscreen_button') || { classList: { remove() {}, add() {} }, addEventListener() {} }/" /usr/share/novnc/app/ui.js && \
+    sed -i "s/document.getElementById(\"noVNC_fullscreen_button\")/document.getElementById(\"noVNC_fullscreen_button\") || { classList: { remove() {}, add() {} }, addEventListener() {} }/" /usr/share/novnc/app/ui.js && \
+    rm /tmp/novnc-custom.css
+
+RUN chmod +x start.sh
+
+EXPOSE 3001 6080
+
+CMD ["./start.sh"]

@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Playwright Browser</title>
+  <style>
+    :root { color-scheme: dark; --bg:#202124; --bar:#303134; --line:#4a4d52; --text:#f1f3f4; --muted:#aeb3bd; --accent:#8ab4f8; --live:#34d399; }
+    * { box-sizing:border-box; }
+    html, body { height:100%; margin:0; overflow:hidden; }
+    body { background:var(--bg); color:var(--text); font:14px/1.4 system-ui,-apple-system,sans-serif; }
+    #chrome { background:var(--bar); border-bottom:1px solid #17181a; }
+    #tabs { height:38px; display:flex; align-items:flex-end; padding:6px 8px 0; gap:2px; }
+    #tab-list { display:flex; align-items:flex-end; gap:2px; min-width:0; }
+    .tab { max-width:220px; min-width:110px; height:32px; display:flex; align-items:center; gap:7px; padding:0 8px 0 10px; border-radius:8px 8px 0 0; background:#292a2d; color:var(--muted); border:1px solid transparent; cursor:pointer; }
+    .tab.active { background:#35363a; color:var(--text); }
+    .tab-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; }
+    .tab-close { border:0; background:transparent; color:inherit; width:20px; height:20px; border-radius:50%; cursor:pointer; }
+    #add-tab { width:30px; height:30px; border:0; border-radius:50%; background:transparent; color:var(--text); font-size:20px; cursor:pointer; }
+    #toolbar { height:44px; display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:8px; padding:6px 8px; }
+    #nav { display:flex; gap:2px; }
+    button.control { width:32px; height:32px; border:0; border-radius:50%; background:transparent; color:var(--text); cursor:pointer; font-size:17px; }
+    #address { width:100%; height:32px; border:1px solid var(--line); border-radius:16px; background:#202124; color:var(--text); outline:none; padding:0 14px; font:inherit; }
+    #address:focus { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent); }
+    #window-controls { display:flex; gap:4px; }
+    #window-controls button { width:32px; height:32px; border:0; background:transparent; color:#777b82; cursor:not-allowed; }
+    #session-state { display:flex; align-items:center; gap:6px; color:var(--muted); font-size:12px; white-space:nowrap; }
+    #connected-dot { width:8px; height:8px; border-radius:50%; background:#777b82; }
+    #session-state.live #connected-dot { background:var(--live); }
+    #view { position:absolute; top:82px; left:0; right:0; bottom:0; background:#17181a; padding:0px; }
+    #screen { width:100%; height:100%; display:block; object-fit:contain; background:#fff; border:1px solid #5a5d63; border-radius:3px; outline:none; }
+    #status { position:absolute; right:18px; bottom:18px; padding:5px 9px; border-radius:10px; background:rgba(32,33,36,.85); color:#cdd0d6; font-size:12px; pointer-events:none; }
+    #dialog-modal { position:absolute; z-index:20; left:50%; top:50%; transform:translate(-50%, -50%); width:min(420px, calc(100% - 32px)); display:none; background:#303134; color:var(--text); border:1px solid #5f6368; border-radius:12px; box-shadow:0 18px 50px rgba(0,0,0,.55); padding:18px; }
+    #dialog-modal.open { display:block; }
+    #dialog-message { white-space:pre-wrap; margin:8px 0 16px; color:#e8eaed; }
+    #dialog-prompt { width:100%; height:36px; display:none; margin:0 0 14px; border:1px solid #5f6368; border-radius:6px; background:#202124; color:white; padding:0 10px; }
+    #dialog-actions { display:flex; justify-content:flex-end; gap:8px; }
+    #dialog-actions button { height:32px; border:0; border-radius:6px; padding:0 14px; cursor:pointer; }
+    #dialog-dismiss { background:#4a4d52; color:white; }
+    #dialog-accept { background:#8ab4f8; color:#202124; }
+    #toast-stack { position:absolute; z-index:30; right:16px; top:16px; display:flex; flex-direction:column; gap:8px; pointer-events:none; }
+    .browser-toast { min-width:260px; max-width:380px; background:#303134; color:white; border:1px solid #5f6368; border-radius:10px; box-shadow:0 10px 30px rgba(0,0,0,.45); padding:12px 14px; }
+    .browser-toast strong { display:block; margin-bottom:3px; }
+  </style>
+</head>
+<body>
+  <div id="chrome">
+    <div id="tabs">
+      <div id="tab-list"></div>
+      <button id="add-tab" title="New tab">+</button>
+    </div>
+    <div id="toolbar">
+      <div id="nav">
+        <button class="control" id="back" title="Back">&#8592;</button>
+        <button class="control" id="forward" title="Forward">&#8594;</button>
+        <button class="control" id="reload" title="Reload">&#8635;</button>
+      </div>
+      <input id="address" spellcheck="false" placeholder="Search or enter address">
+      <div id="session-state">
+        <span id="connected-dot"></span>
+        <span>Interactive browser: <strong id="connection-label">Connecting</strong></span>
+      </div>
+      <div id="window-controls" title="Native window controls are available in VNC mode">
+        <button disabled title="Minimize">&#9472;</button>
+        <button disabled title="Maximize">&#9633;</button>
+        <button disabled title="Close">&#10005;</button>
+      </div>
+    </div>
+  </div>
+  <main id="view">
+    <canvas id="screen" tabindex="0"></canvas>
+    <div id="status">Connecting...</div>
+    <div id="toast-stack"></div>
+    <div id="dialog-modal" role="dialog" aria-modal="true">
+      <strong id="dialog-kind">Browser alert</strong>
+      <div id="dialog-message"></div>
+      <input id="dialog-prompt" spellcheck="false">
+      <div id="dialog-actions">
+        <button id="dialog-dismiss" type="button">Dismiss</button>
+        <button id="dialog-accept" type="button">Accept</button>
+      </div>
+    </div>
+  </main>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
