@@ -7,14 +7,18 @@ RUN apt-get update && \
       xvfb x11vnc novnc websockify x11-utils x11-xserver-utils && \
     rm -rf /var/lib/apt/lists/*
 
-COPY package.json ./
+COPY package.json package-lock.json ./
 
-RUN npm install --omit=dev
+RUN npm ci
 
-COPY server.js ./
-COPY start.sh ./
+COPY server.ts novnc.ts mcp.ts tsconfig.json ./
 COPY public ./public
+COPY tests ./tests
+RUN npm run build
+
+COPY start.sh ./
 COPY public/bare-vnc.html /usr/share/novnc/browser.html
+RUN cp dist/public/bare-vnc.js /usr/share/novnc/bare-vnc.js
 COPY novnc-custom.css /tmp/novnc-custom.css
 # COPY rfb.js /usr/share/novnc/core/rfb.js
 

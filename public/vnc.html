@@ -16,13 +16,6 @@
       title="Full Chromium browser"
       allow="clipboard-read; clipboard-write; fullscreen"
     ></iframe>
-    <script src="/viewer-config.js"></script>
-    <script>
-      const fallback = `${location.protocol}//${location.hostname}:6080/browser.html`;
-      const url = window.__BROWSER_VNC_URL__ || fallback;
-      const separator = url.includes("?") ? "&" : "?";
-      document.getElementById("browser-frame").src =
-        `${url}${separator}autoconnect=true&resize=scale&show_dot=false&view_only=false&bell=false&clipboard=false&cache=${Date.now()}`;
-    </script>
+    <script type="module" src="/build/vnc-viewer.js"></script>
   </body>
 </html>

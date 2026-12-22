@@ -1,22 +1,64 @@
-const canvas = document.getElementById('screen');
-const address = document.getElementById('address');
-const status = document.getElementById('status');
-const tabList = document.getElementById('tab-list');
-const sessionState = document.getElementById('session-state');
-const connectionLabel = document.getElementById('connection-label');
-const ctx = canvas.getContext('2d');
+declare global {
+  interface Window {
+    __browserActions: unknown[];
+  }
+}
 
-let ws;
-let activeTabId = null;
+interface BrowserTab {
+  id: string;
+  title: string;
+  url: string;
+  active: boolean;
+}
+
+interface BrowserDialog {
+  id: string;
+  kind: string;
+  message: string;
+  defaultValue?: string | null;
+}
+
+interface BrowserMessage {
+  type: string;
+  tabId?: string;
+  w?: number;
+  h?: number;
+  data?: string;
+  tabs?: BrowserTab[];
+  activeTabId?: string | null;
+  message?: string;
+  action?: unknown;
+  dialog?: BrowserDialog;
+  id?: string;
+  notification?: { title: string; body: string };
+}
+
+function getElement<T extends HTMLElement>(id: string): T {
+  const element = document.getElementById(id);
+  if (!element) throw new Error(`Missing browser viewer element: ${id}`);
+  return element as T;
+}
+
+const canvas = getElement<HTMLCanvasElement>('screen');
+const address = getElement<HTMLInputElement>('address');
+const status = getElement<HTMLElement>('status');
+const tabList = getElement<HTMLElement>('tab-list');
+const sessionState = getElement<HTMLElement>('session-state');
+const connectionLabel = getElement<HTMLElement>('connection-label');
+const ctx = canvas.getContext('2d');
+if (!ctx) throw new Error('Unable to initialize browser viewer canvas');
+
+let ws: WebSocket | undefined;
+let activeTabId: string | null = null;
 let frameWidth = 1280;
 let frameHeight = 720;
 let reconnectDelay = 500;
 let lastResizeSent = '';
 let paintSequence = 0;
 let paintedSequence = 0;
-let activeDialogId = null;
+let activeDialogId: string | null = null;
 
-function showToast(title, body) {
+function showToast(title: string, body: string): void {
   const stack = document.getElementById('toast-stack');
   if (!stack) return;
   const toast = document.createElement('div');
@@ -30,24 +72,24 @@ function showToast(title, body) {
   setTimeout(() => toast.remove(), 6000);
 }
 
-function showDialog(dialog) {
+function showDialog(dialog: BrowserDialog): void {
   activeDialogId = dialog.id;
-  document.getElementById('dialog-kind').textContent =
+  getElement<HTMLElement>('dialog-kind').textContent =
     dialog.kind === 'confirm' ? 'Confirmation'
       : dialog.kind === 'prompt' ? 'Prompt'
       : dialog.kind === 'beforeunload' ? 'Leave page'
       : 'Browser alert';
-  document.getElementById('dialog-message').textContent = dialog.message || '';
-  const prompt = document.getElementById('dialog-prompt');
+  getElement<HTMLElement>('dialog-message').textContent = dialog.message || '';
+  const prompt = getElement<HTMLInputElement>('dialog-prompt');
   prompt.style.display = dialog.kind === 'prompt' ? 'block' : 'none';
   prompt.value = dialog.defaultValue || '';
-  document.getElementById('dialog-modal').classList.add('open');
+  getElement<HTMLElement>('dialog-modal').classList.add('open');
   if (dialog.kind === 'prompt') prompt.focus();
 }
 
-function respondToDialog(accept) {
+function respondToDialog(accept: boolean): void {
   if (!activeDialogId) return;
-  const promptText = document.getElementById('dialog-prompt').value;
+  const promptText = getElement<HTMLInputElement>('dialog-prompt').value;
   wsSend({
     type: 'dialog-respond',
     id: activeDialogId,
@@ -57,13 +99,13 @@ function respondToDialog(accept) {
 }
 window.__browserActions = [];
 
-function send(payload) {
+function send(payload: Record<string, unknown>): void {
   if (ws?.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify({ ...payload, tabId: activeTabId }));
   }
 }
 
-function connect() {
+function connect(): void {
   const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
   ws = new WebSocket(`${protocol}//${location.host}/stream`);
   status.textContent = 'Connecting...';
@@ -83,31 +125,33 @@ function connect() {
   };
 
   ws.onmessage = (event) => {
-    const message = JSON.parse(event.data);
+    const message = JSON.parse(event.data) as BrowserMessage;
     if (message.type === 'frame') {
-      activeTabId = message.tabId;
-      frameWidth = message.w;
-      frameHeight = message.h;
+      activeTabId = message.tabId || null;
+      frameWidth = message.w || 1280;
+      frameHeight = message.h || 720;
       const sequence = ++paintSequence;
-      paintFrame(message.data, sequence);
+      paintFrame(message.data || '', sequence);
     } else if (message.type === 'tabs') {
-      renderTabs(message.tabs, message.activeTabId);
+      renderTabs(message.tabs || [], message.activeTabId || null);
     } else if (message.type === 'error') {
-      status.textContent = message.message;
+      status.textContent = message.message || '';
     } else if (message.type === 'action') {
       window.__browserActions.push(message.action);
       window.dispatchEvent(new CustomEvent('browser-action', { detail: message.action }));
     } else if (message.type === 'actions-cleared') {
       window.__browserActions = [];
     } else if (message.type === 'dialog') {
-      showDialog(message.dialog);
+      if (message.dialog) showDialog(message.dialog);
     } else if (message.type === 'dialog-resolved') {
       if (activeDialogId === message.id) {
         activeDialogId = null;
-        document.getElementById('dialog-modal').classList.remove('open');
+        getElement<HTMLElement>('dialog-modal').classList.remove('open');
       }
     } else if (message.type === 'notification') {
-      showToast(message.notification.title, message.notification.body);
+      if (message.notification) {
+        showToast(message.notification.title, message.notification.body);
+      }
     }
   };
 
@@ -120,7 +164,7 @@ function connect() {
   };
 }
 
-function renderTabs(tabs, activeId) {
+function renderTabs(tabs: BrowserTab[], activeId: string | null): void {
   activeTabId = activeId;
   tabList.replaceChildren();
   for (const tab of tabs) {
@@ -155,13 +199,13 @@ function renderTabs(tabs, activeId) {
   }
 }
 
-function wsSend(payload) {
+function wsSend(payload: Record<string, unknown>): void {
   if (ws?.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(payload));
   }
 }
 
-function base64ToBlob(base64, type = 'image/jpeg') {
+function base64ToBlob(base64: string, type = 'image/jpeg'): Blob {
   const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
   for (let index = 0; index < binary.length; index++) {
@@ -170,9 +214,10 @@ function base64ToBlob(base64, type = 'image/jpeg') {
   return new Blob([bytes], { type });
 }
 
-async function paintFrame(base64, sequence) {
+async function paintFrame(base64: string, sequence: number): Promise<void> {
   try {
-    let bitmap;
+    if (!ctx) throw new Error('Browser viewer canvas is unavailable');
+    let bitmap: ImageBitmap | HTMLImageElement;
     if (typeof createImageBitmap === 'function') {
       bitmap = await createImageBitmap(base64ToBlob(base64));
     } else {
@@ -186,7 +231,7 @@ async function paintFrame(base64, sequence) {
     }
 
     if (sequence < paintedSequence) {
-      bitmap.close?.();
+      if ('close' in bitmap) bitmap.close();
       return;
     }
     paintedSequence = sequence;
@@ -195,11 +240,11 @@ async function paintFrame(base64, sequence) {
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(bitmap, 0, 0);
-    bitmap.close?.();
+    if ('close' in bitmap) bitmap.close();
   } catch {}
 }
 
-function pushSize() {
+function pushSize(): void {
   const rect = canvas.getBoundingClientRect();
   if (rect.width < 320 || rect.height < 240) return;
   const width = Math.round(rect.width);
@@ -210,7 +255,7 @@ function pushSize() {
   send({ type: 'resize', width, height });
 }
 
-function remote(event) {
+function remote(event: MouseEvent): { x: number; y: number } {
   const rect = canvas.getBoundingClientRect();
   const scale = Math.min(rect.width / frameWidth, rect.height / frameHeight);
   const contentWidth = frameWidth * scale;
@@ -299,18 +344,18 @@ address.addEventListener('keydown', (event) => {
     });
   canvas.focus();
 });
-document.getElementById('add-tab').addEventListener('click', () => {
+getElement<HTMLButtonElement>('add-tab').addEventListener('click', () => {
   fetch('/browser/tab/new', {
     method:'POST',
     headers:{ 'Content-Type':'application/json' },
     body: JSON.stringify({ url:'' }),
   }).catch(() => status.textContent = 'Unable to create tab');
 });
-document.getElementById('back').addEventListener('click', () => send({ type:'control', action:'back' }));
-document.getElementById('forward').addEventListener('click', () => send({ type:'control', action:'forward' }));
-document.getElementById('reload').addEventListener('click', () => send({ type:'control', action:'reload' }));
-document.getElementById('dialog-dismiss').addEventListener('click', () => respondToDialog(false));
-document.getElementById('dialog-accept').addEventListener('click', () => respondToDialog(true));
+getElement<HTMLButtonElement>('back').addEventListener('click', () => send({ type:'control', action:'back' }));
+getElement<HTMLButtonElement>('forward').addEventListener('click', () => send({ type:'control', action:'forward' }));
+getElement<HTMLButtonElement>('reload').addEventListener('click', () => send({ type:'control', action:'reload' }));
+getElement<HTMLButtonElement>('dialog-dismiss').addEventListener('click', () => respondToDialog(false));
+getElement<HTMLButtonElement>('dialog-accept').addEventListener('click', () => respondToDialog(true));
 
 new ResizeObserver(pushSize).observe(canvas);
 connect();

@@ -9,24 +9,11 @@
     html, body, #screen { width:100%; height:100%; margin:0; padding:0; overflow:hidden; }
     body { background:#000; }
     #screen { position:fixed; inset:0; background:#000; }
-    #screen canvas { width:100% !important; height:100% !important; object-fit:fill; border:0 !important; }
+    #screen canvas { width:100% !important; height:100% !important; object-fit:fill; border:0 !important; cursor:default !important; }
   </style>
 </head>
 <body>
   <div id="screen"></div>
-  <script type="module">
-    import RFB from "./core/rfb.js";
-    const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-    const rfb = new RFB(
-      document.getElementById("screen"),
-      `${protocol}//${location.host}/websockify`,
-      { shared: true, credentials: { password: "" } }
-    );
-    rfb.scaleViewport = true;
-    rfb.resizeSession = false;
-    rfb.showDotCursor = false;
-    rfb.clipViewport = false;
-    rfb.viewOnly = false;
-  </script>
+  <script type="module" src="./bare-vnc.js"></script>
 </body>
 </html>

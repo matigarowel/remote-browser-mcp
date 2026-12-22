@@ -3,12 +3,23 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "start": "node server.js"
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test dist/tests/mcp.test.js",
+    "start": "npm run build && node dist/server.js"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "cors": "^2.8.6",
     "express": "^4.21.2",
     "playwright": "1.58.2",
-    "ws": "^8.18.3"
+    "ws": "^8.18.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.10.2",
+    "@types/ws": "^8.5.13",
+    "typescript": "^5.7.2"
   }
 }

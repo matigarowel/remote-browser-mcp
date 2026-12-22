@@ -103,4 +103,4 @@ fi
 
 echo "Starting headed Playwright API..."
 
-exec npm start
+exec node dist/server.js
