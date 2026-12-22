@@ -1,9 +1,56 @@
 # Remote Browser MCP
 
-This TypeScript service exposes one Playwright browser to both an MCP client and
-the live browser viewer. Start it with `npm start`; connect an MCP client using
-Streamable HTTP at `http://localhost:3001/mcp`. The viewer is at
-`http://localhost:3001`.
+This TypeScript service exposes one Playwright browser to MCP clients, a
+streaming viewer, and a noVNC desktop.
+
+## Docker installation
+
+Requirements: Docker Engine or Docker Desktop with Docker Compose v2.
+
+From the repository root, build and start the service:
+
+```sh
+docker compose up --build -d
+```
+
+Check startup and container status:
+
+```sh
+docker compose ps
+docker compose logs -f remote-browser-mcp
+```
+
+The default endpoints are:
+
+- MCP (Streamable HTTP): `http://localhost:3001/mcp`
+- Stream viewer: `http://localhost:3001/`
+- noVNC desktop: `http://localhost:6080/browser.html`
+
+Ports are bound to `127.0.0.1` by default so the browser and unauthenticated
+noVNC desktop are not exposed to the local network. If you change the noVNC
+host port, update `BROWSER_VNC_URL` in `docker-compose.yml` to match.
+
+The `browser-profile` named volume preserves Chromium profile data across
+container restarts. Stop the service without deleting that data with:
+
+```sh
+docker compose down
+```
+
+To also delete the saved browser profile, use `docker compose down --volumes`.
+
+For a Langflow or MCP client running in another container, attach it to the
+same Docker network and use `http://remote-browser-mcp:3001/mcp`. From the host,
+use `http://localhost:3001/mcp`.
+
+## Local development
+
+Install dependencies and start the service:
+
+```sh
+npm ci
+npm start
+```
 
 For VS Code, add this to `.vscode/mcp.json`:
 

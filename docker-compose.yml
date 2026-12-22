@@ -1,0 +1,23 @@
+services:
+  remote-browser-mcp:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    init: true
+    ports:
+      - "127.0.0.1:3001:3001"
+      - "127.0.0.1:6080:6080"
+    environment:
+      BROWSER_HEADLESS: "false"
+      BROWSER_VIEWER: "stream"
+      BROWSER_VNC_ENABLED: "true"
+      BROWSER_VNC_URL: "http://localhost:6080/browser.html"
+      BROWSER_PROFILE_DIR: /browser-profile
+      DISPLAY: ":99"
+    volumes:
+      - browser-profile:/browser-profile
+    shm_size: "1gb"
+
+volumes:
+  browser-profile:
