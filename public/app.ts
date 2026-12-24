@@ -16,11 +16,17 @@ interface BrowserDialog {
   kind: string;
   message: string;
   defaultValue?: string | null;
+  source?: 'mcp' | 'manual';
+}
+
+interface BrowserSuggestion {
+  name: string;
+  type: string;
 }
 
 interface BrowserMessage {
   type: string;
-  tabId?: string;
+  tabId?: string | null;
   w?: number;
   h?: number;
   data?: string;
@@ -31,6 +37,7 @@ interface BrowserMessage {
   dialog?: BrowserDialog;
   id?: string;
   notification?: { title: string; body: string };
+  suggestions?: BrowserSuggestion[];
 }
 
 function getElement<T extends HTMLElement>(id: string): T {
@@ -139,6 +146,13 @@ function connect(): void {
     } else if (message.type === 'action') {
       window.__browserActions.push(message.action);
       window.dispatchEvent(new CustomEvent('browser-action', { detail: message.action }));
+    } else if (message.type === 'suggestion') {
+      window.dispatchEvent(new CustomEvent('browser-suggestion', {
+        detail: {
+          tabId: message.tabId || null,
+          suggestions: message.suggestions || [],
+        },
+      }));
     } else if (message.type === 'actions-cleared') {
       window.__browserActions = [];
     } else if (message.type === 'dialog') {

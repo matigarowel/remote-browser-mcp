@@ -16,4 +16,4 @@ const config = await configResponse.json() as ViewerConfig;
 const fallback = `${location.protocol}//${location.hostname}:6080/browser.html`;
 const url = config.vncUrl || fallback;
 const separator = url.includes('?') ? '&' : '?';
-frame.src = `${url}${separator}autoconnect=true&resize=scale&show_dot=false&view_only=false&bell=false&clipboard=false&cache=${Date.now()}`;
+frame.src = `${url}${separator}autoconnect=true&resize=scale&show_dot=false&view_only=false&bell=false&clipboard=true&cache=${Date.now()}`;

@@ -4,6 +4,8 @@ import { createServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import {
   chromium,
   type Browser,
@@ -15,6 +17,11 @@ import {
 import { WebSocketServer, WebSocket } from 'ws';
 import { registerNoVncImplementation } from './novnc.js';
 import { registerMcpImplementation } from './mcp.js';
+import { initializeBrowserPage } from './browser-mcp-tools.js';
+import {
+  buildElementSuggestions,
+  type PageElementSuggestion,
+} from './element-suggestions.js';
 
 const app = express();
 const server = createServer(app);
@@ -48,8 +55,11 @@ app.get('/stream', (_req, res) => {
 app.use(express.static(publicDir));
 app.use('/build', express.static(path.join(__dirname, 'public')));
 
+type ActionSource = 'mcp' | 'manual';
+
 interface ActionInput {
   action: string;
+  source?: ActionSource;
   tabId?: string | null;
   url?: string;
   selector?: string | null;
@@ -59,6 +69,7 @@ interface ActionInput {
 interface BrowserAction extends ActionInput {
   id: number;
   timestamp: string;
+  source: ActionSource;
   tabId: string | null;
   url: string;
   selector: string | null;
@@ -95,6 +106,135 @@ interface BrowserInputMessage {
   key?: string;
 }
 
+function trackElementSuggestionsScript(): void {
+  const prefix = '__browser_element_suggestions__:';
+  const trackedWindow = window as Window & {
+    __browserElementSuggestions?: PageElementSuggestion[];
+    __browserElementSuggestionsInstalled?: boolean;
+  };
+  if (trackedWindow.__browserElementSuggestionsInstalled) return;
+  trackedWindow.__browserElementSuggestionsInstalled = true;
+
+  const collect = (): PageElementSuggestion[] => {
+    const candidates = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        'input, textarea, select, button, [role="button"], a[href]',
+      ),
+    );
+    const suggestions: PageElementSuggestion[] = [];
+    const seen = new Set<string>();
+
+    for (const element of candidates) {
+      if (
+        element.closest('[hidden], [aria-hidden="true"]') ||
+        element.matches(':disabled, [aria-disabled="true"]')
+      ) {
+        continue;
+      }
+
+      const style = window.getComputedStyle(element);
+      if (
+        style.display === 'none' ||
+        style.visibility === 'hidden' ||
+        style.opacity === '0' ||
+        element.getClientRects().length === 0
+      ) {
+        continue;
+      }
+
+      const isInput = element instanceof HTMLInputElement ||
+        element instanceof HTMLTextAreaElement ||
+        element instanceof HTMLSelectElement;
+      const isButtonInput = element instanceof HTMLInputElement &&
+        ['button', 'submit', 'reset', 'image'].includes(element.type.toLowerCase());
+      if (element instanceof HTMLInputElement &&
+          ['hidden', 'image'].includes(element.type.toLowerCase())) {
+        if (element.type.toLowerCase() === 'hidden') continue;
+      }
+
+      const labels = element instanceof HTMLInputElement ||
+        element instanceof HTMLTextAreaElement ||
+        element instanceof HTMLSelectElement
+        ? Array.from(element.labels || [])
+          .map((label) => label.innerText || label.textContent || '')
+          .join(' ')
+        : '';
+      const labelledBy = (element.getAttribute('aria-labelledby') || '')
+        .split(/\s+/)
+        .map((id) => document.getElementById(id)?.textContent || '')
+        .join(' ');
+      const buttonText = isButtonInput && element instanceof HTMLInputElement
+        ? element.value
+        : isInput
+          ? ''
+          : element.innerText || element.textContent || '';
+      const name = (
+        element.getAttribute('aria-label') ||
+        labelledBy ||
+        labels ||
+        element.getAttribute('placeholder') ||
+        element.getAttribute('title') ||
+        element.getAttribute('name') ||
+        element.id ||
+        buttonText
+      ).trim().replace(/\s+/g, ' ').slice(0, 150);
+      if (!name) continue;
+
+      const type = isInput && !isButtonInput ? 'input' : 'button';
+      const key = `${type}:${name.toLocaleLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      suggestions.push({ name, type });
+      if (suggestions.length >= 250) break;
+    }
+
+    return suggestions;
+  };
+
+  let lastPublished = '';
+  let publishTimer: number | undefined;
+  const publish = (): void => {
+    const suggestions = collect();
+    trackedWindow.__browserElementSuggestions = suggestions;
+    const serialized = JSON.stringify(suggestions);
+    if (serialized === lastPublished) return;
+    lastPublished = serialized;
+    console.log(`${prefix}${serialized}`);
+  };
+  const schedulePublish = (): void => {
+    if (publishTimer !== undefined) window.clearTimeout(publishTimer);
+    publishTimer = window.setTimeout(publish, 100);
+  };
+
+  new MutationObserver(schedulePublish).observe(document, {
+    subtree: true,
+    childList: true,
+    characterData: true,
+    attributes: true,
+    attributeFilter: [
+      'aria-label',
+      'aria-labelledby',
+      'aria-disabled',
+      'class',
+      'disabled',
+      'hidden',
+      'id',
+      'name',
+      'placeholder',
+      'role',
+      'style',
+      'title',
+      'type',
+    ],
+  });
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', publish, { once: true });
+  } else {
+    publish();
+  }
+}
+
 function registerStreamImplementation(): void {
   let browser: Browser | null = null;
   let context: BrowserContext | null = null;
@@ -104,14 +244,43 @@ function registerStreamImplementation(): void {
   let streamTimer: ReturnType<typeof setInterval> | null = null;
   let tabsTimer: ReturnType<typeof setInterval> | null = null;
   const tabIds = new WeakMap<Page, string>();
+  const pageElementSuggestions = new WeakMap<Page, PageElementSuggestion[]>();
   let chromiumVersion: string | null = null;
   let cdpSession: CDPSession | null = null;
   let latestFrame: BrowserFrame | null = null;
   let frameSequence = 0;
   let browserCDPSession: CDPSession | null = null;
   const actionLog: BrowserAction[] = [];
-  const pendingDialogs = new Map<string, { dialog: Dialog; page: Page }>();
+  const secretValuesByPage = new WeakMap<Page, Set<string>>();
+  const pendingDialogs = new Map<string, {
+    dialog: Dialog;
+    page: Page;
+    source: ActionSource;
+    resolvedBy?: ActionSource;
+  }>();
+  const lastDialogs = new Map<number, {
+    status: 'opened' | 'handled';
+    kind: string;
+    message: string;
+    defaultValue: string | null;
+    url: string;
+    source: ActionSource;
+    action?: 'accept' | 'dismiss';
+  }>();
+  const actionSources = new WeakMap<Page, ActionSource>();
+  const actionSourceTimers = new WeakMap<Page, ReturnType<typeof setTimeout>>();
+  const actionSourceRestoreValues = new WeakMap<Page, ActionSource | null>();
   let dialogSequence = 0;
+  let dialogMode: 'accept' | 'dismiss' | null = null;
+  const screenshotsDir = path.join(__dirname, 'screenshots');
+  const recordingsDir = path.join(__dirname, 'recordings');
+  let activeRecording: {
+    id: string;
+    tabId: string;
+    child: ReturnType<typeof spawn>;
+    timer: ReturnType<typeof setInterval>;
+    completion: Promise<void>;
+  } | null = null;
 
   function isHeadless(): boolean {
     const configured = process.env.BROWSER_HEADLESS;
@@ -130,43 +299,162 @@ function registerStreamImplementation(): void {
     };
   }
 
+  function redactForPage(value: string, page: Page | null): string {
+    if (!page) return value;
+    const secrets = Array.from(secretValuesByPage.get(page) || []).sort((left, right) => right.length - left.length);
+    return secrets.reduce((result, secret) => (
+      secret ? result.split(secret).join('<secret>') : result
+    ), value);
+  }
+
   function recordAction(action: ActionInput): BrowserAction {
+    const tabId = action.tabId || (activePage ? ensureTabId(activePage) : null);
+    const page = tabId ? getPage(tabId) : activePage;
+    const url = action.url || (activePage && !activePage.isClosed() ? activePage.url() : '');
     const entry = {
       id: actionLog.length + 1,
       timestamp: new Date().toISOString(),
-      tabId: action.tabId || (activePage ? ensureTabId(activePage) : null),
-      url: action.url || (activePage && !activePage.isClosed() ? activePage.url() : ''),
+      source: action.source || 'manual',
+      tabId,
+      url: redactForPage(url, page),
       action: action.action,
-      selector: action.selector || null,
-      value: action.value,
+      selector: action.selector ? redactForPage(action.selector, page) : null,
+      value: typeof action.value === 'string'
+        ? redactForPage(action.value, page)
+        : action.value,
     };
     actionLog.push(entry);
     if (actionLog.length > 1000) actionLog.shift();
-    broadcast({ type: 'action', action: entry });
+    const socketAction: ActionInput = {
+      action: entry.action,
+      source: entry.source,
+      tabId: entry.tabId,
+      url: entry.url,
+      selector: entry.selector,
+    };
+    if (typeof entry.value !== 'undefined') socketAction.value = entry.value;
+    broadcast({ type: 'action', action: socketAction });
     return entry;
+  }
+
+  async function withActionSource<T>(
+    page: Page,
+    source: ActionSource,
+    action: () => Promise<T>,
+    retainForMs = 0,
+  ): Promise<T> {
+    const previousTimer = actionSourceTimers.get(page);
+    const hadPendingTimer = Boolean(previousTimer);
+    const previous = hadPendingTimer
+      ? actionSourceRestoreValues.get(page) || undefined
+      : actionSources.get(page);
+    if (previousTimer) clearTimeout(previousTimer);
+    actionSourceTimers.delete(page);
+    actionSourceRestoreValues.delete(page);
+    actionSources.set(page, source);
+    try {
+      return await action();
+    } finally {
+      const retention = retainForMs || (hadPendingTimer ? 600 : 0);
+      if (retention > 0) {
+        actionSourceRestoreValues.set(page, previous || null);
+        const timer = setTimeout(() => {
+          if (actionSourceTimers.get(page) !== timer) return;
+          actionSourceTimers.delete(page);
+          const restoreValue = actionSourceRestoreValues.get(page);
+          actionSourceRestoreValues.delete(page);
+          if (restoreValue) actionSources.set(page, restoreValue);
+          else actionSources.delete(page);
+        }, retention);
+        actionSourceTimers.set(page, timer);
+      } else if (previous) {
+        actionSources.set(page, previous);
+      } else {
+        actionSources.delete(page);
+      }
+    }
   }
 
   function broadcastDialog(dialog: Dialog, page: Page): string {
     const id = `dialog-${++dialogSequence}`;
-    pendingDialogs.set(id, { dialog, page });
+    const source = actionSources.get(page) || 'manual';
+    const tabId = Number(ensureTabId(page).slice('tab-'.length));
+    pendingDialogs.set(id, { dialog, page, source });
+    lastDialogs.set(tabId, {
+      status: 'opened',
+      kind: dialog.type(),
+      message: redactForPage(dialog.message(), page),
+      defaultValue: dialog.type() === 'prompt' ? redactForPage(dialog.defaultValue(), page) : null,
+      url: redactForPage(page.url(), page),
+      source,
+    });
     broadcast({
       type: 'dialog',
       dialog: {
         id,
         kind: dialog.type(),
-        message: dialog.message(),
-        defaultValue: dialog.type() === 'prompt' ? dialog.defaultValue() : null,
+        message: redactForPage(dialog.message(), page),
+        defaultValue: dialog.type() === 'prompt' ? redactForPage(dialog.defaultValue(), page) : null,
         tabId: ensureTabId(page),
-        url: page.url(),
+        url: redactForPage(page.url(), page),
+        source,
       },
     });
     recordAction({
       tabId: ensureTabId(page),
       action: 'dialog',
+      source,
       value: dialog.type(),
       url: page.url(),
     });
     return id;
+  }
+
+  function finishDialog(
+    dialogId: string,
+    action: 'accept' | 'dismiss',
+    source?: ActionSource,
+  ): void {
+    const pending = pendingDialogs.get(dialogId);
+    if (!pending) return;
+    pendingDialogs.delete(dialogId);
+    const resolvedBy = source || pending.resolvedBy || 'manual';
+    const tabId = Number(ensureTabId(pending.page).slice('tab-'.length));
+    const previous = lastDialogs.get(tabId);
+    if (previous) {
+      lastDialogs.set(tabId, {
+        ...previous,
+        status: 'handled',
+        action,
+        source: resolvedBy,
+        url: redactForPage(pending.page.url(), pending.page),
+      });
+    }
+    recordAction({
+      tabId: ensureTabId(pending.page),
+      action: action === 'accept' ? 'dialog_accept' : 'dialog_dismiss',
+      source: resolvedBy,
+      value: pending.dialog.type(),
+      url: pending.page.url(),
+    });
+    broadcast({ type: 'dialog-resolved', id: dialogId, source: resolvedBy });
+  }
+
+  async function respondToDialog(
+    dialogId: string,
+    action: 'accept' | 'dismiss',
+    promptText?: string,
+    source: ActionSource = 'manual',
+  ): Promise<{ tabId: string; kind: string }> {
+    const pending = pendingDialogs.get(dialogId);
+    if (!pending) throw new Error('Dialog not found');
+    const kind = pending.dialog.type();
+    const tabId = ensureTabId(pending.page);
+    pending.resolvedBy = source;
+    if (action === 'accept') await pending.dialog.accept(promptText);
+    else await pending.dialog.dismiss();
+    finishDialog(dialogId, action, source);
+    return { tabId, kind };
   }
 
   function ensureTabId(page: Page): string {
@@ -185,6 +473,71 @@ function registerStreamImplementation(): void {
       return browserContext.pages().find((page) => ensureTabId(page) === tabId) || null;
     }
     return activePage;
+  }
+
+  function isPageElementSuggestion(value: unknown): value is PageElementSuggestion {
+    if (typeof value !== 'object' || value === null || !('name' in value) || !('type' in value)) {
+      return false;
+    }
+    return typeof value.name === 'string' &&
+      value.name.trim().length > 0 &&
+      (value.type === 'input' || value.type === 'button');
+  }
+
+  async function getPageElementSuggestions(page: Page): Promise<PageElementSuggestion[]> {
+    const cached = pageElementSuggestions.get(page);
+    if (cached) return cached;
+
+    const suggestions: unknown = await page.evaluate(() => {
+      const trackedWindow = window as Window & {
+        __browserElementSuggestions?: PageElementSuggestion[];
+      };
+      return trackedWindow.__browserElementSuggestions || [];
+    });
+    if (!Array.isArray(suggestions) || !suggestions.every(isPageElementSuggestion)) {
+      throw new Error('The active page returned invalid element suggestions');
+    }
+    pageElementSuggestions.set(page, suggestions);
+    return suggestions;
+  }
+
+  function broadcastSuggestions(page: Page): void {
+    if (page.isClosed()) return;
+    broadcast({
+      type: 'suggestion',
+      tabId: ensureTabId(page),
+      suggestions: buildElementSuggestions(
+        pageElementSuggestions.get(page) || [],
+        context?.pages().length || 0,
+      ),
+    });
+  }
+
+  async function sendInitialSocketState(socket: WebSocket): Promise<void> {
+    try {
+      const tabs = await tabState();
+      if (socket.readyState !== WebSocket.OPEN) return;
+      socket.send(JSON.stringify({ type: 'tabs', ...tabs }));
+
+      const page = activePage && !activePage.isClosed() ? activePage : null;
+      const pageElements = page ? await getPageElementSuggestions(page) : [];
+      if (socket.readyState !== WebSocket.OPEN) return;
+      socket.send(JSON.stringify({
+        type: 'suggestion',
+        tabId: page ? ensureTabId(page) : null,
+        suggestions: buildElementSuggestions(
+          pageElements,
+          context?.pages().length || 0,
+        ),
+      }));
+    } catch (error) {
+      if (socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({
+          type: 'error',
+          message: error instanceof Error ? error.message : 'Unable to send initial suggestions',
+        }));
+      }
+    }
   }
 
   async function tabState(): Promise<{
@@ -231,11 +584,13 @@ function registerStreamImplementation(): void {
     if (!page || page.isClosed()) return;
     if (activePage === page && cdpSession) {
       await broadcastTabs();
+      broadcastSuggestions(page);
       return;
     }
     activePage = page;
     await startScreencast(page);
     await broadcastTabs();
+    broadcastSuggestions(page);
   }
 
   async function addPage(url: string): Promise<Page> {
@@ -257,11 +612,30 @@ function registerStreamImplementation(): void {
   }
 
   function installActionRecorder(page: Page): void {
+    initializeBrowserPage(page);
     page.on('dialog', (dialog) => {
-      broadcastDialog(dialog, page);
+      const dialogId = broadcastDialog(dialog, page);
+      if (dialogMode) {
+        void respondToDialog(dialogId, dialogMode, undefined, 'mcp').catch((error: unknown) => {
+          console.error('Failed to apply automatic browser dialog action', error);
+        });
+      }
     });
     page.on('console', (message) => {
       const text = message.text();
+      const elementSuggestionPrefix = '__browser_element_suggestions__:';
+      if (text.startsWith(elementSuggestionPrefix)) {
+        try {
+          const suggestions: unknown = JSON.parse(text.slice(elementSuggestionPrefix.length));
+          if (Array.isArray(suggestions) && suggestions.every(isPageElementSuggestion)) {
+            pageElementSuggestions.set(page, suggestions);
+            broadcastSuggestions(page);
+          }
+        } catch (error) {
+          console.error('Failed to read browser element suggestions', error);
+        }
+        return;
+      }
       if (text.startsWith('__browser_notification__:')) {
         try {
           const notification = JSON.parse(text.slice('__browser_notification__:'.length));
@@ -283,6 +657,7 @@ function registerStreamImplementation(): void {
         const event = JSON.parse(text.slice('__browser_action__:'.length));
         recordAction({
           tabId: ensureTabId(page),
+          source: actionSources.get(page) || 'manual',
           url: page.url(),
           action: event.action,
           selector: event.selector,
@@ -367,6 +742,12 @@ function registerStreamImplementation(): void {
 
     page.addInitScript(actionRecorderScript);
     page.evaluate(actionRecorderScript).catch(() => {});
+    page.addInitScript(trackElementSuggestionsScript);
+    page.evaluate(trackElementSuggestionsScript).catch((error: unknown) => {
+      if (!page.isClosed()) {
+        console.error('Failed to install browser element suggestion tracker', error);
+      }
+    });
   }
 
   async function stopScreencast(): Promise<void> {
@@ -400,6 +781,16 @@ function registerStreamImplementation(): void {
     if (!browserContext) throw new Error('Browser context is not started');
     cdpSession = await browserContext.newCDPSession(page);
     const session = cdpSession;
+    await session.send('Page.enable');
+    session.on(
+      'Page.javascriptDialogClosed',
+      (event: { result: boolean }) => {
+        const pending = Array.from(pendingDialogs.entries()).find(
+          ([, value]) => value.page === page,
+        );
+        if (pending) finishDialog(pending[0], event.result ? 'accept' : 'dismiss');
+      },
+    );
     session.on('Page.screencastFrame', async (params: { sessionId: number; data: string }) => {
       try {
         if (params.sessionId) {
@@ -425,6 +816,111 @@ function registerStreamImplementation(): void {
       quality: 90,
       everyNthFrame: 1,
     });
+  }
+
+  async function captureScreenshot(
+    tabId: number,
+    fullPage = false,
+  ): Promise<{ url: string; image: Buffer }> {
+    const page = getPage(`tab-${tabId}`);
+    if (!page || page.isClosed()) throw new Error(`No open browser tab ${tabId}.`);
+    const image = await page.screenshot({ type: 'png', fullPage });
+    await fs.mkdir(screenshotsDir, { recursive: true });
+    const id = randomUUID();
+    await fs.writeFile(path.join(screenshotsDir, `${id}.png`), image);
+    return { url: `/screenshots/${id}.png`, image };
+  }
+
+  async function recordVideo(
+    action: 'start' | 'stop',
+    requestedTabId?: number,
+  ): Promise<{ recordingId: string; url?: string }> {
+    if (action === 'start') {
+      if (activeRecording) throw new Error('A browser video recording is already active.');
+      const page = getPage(
+        requestedTabId === undefined ? undefined : `tab-${requestedTabId}`,
+      );
+      if (!page || page.isClosed()) throw new Error('No open browser tab to record.');
+      await activatePage(page);
+      await fs.mkdir(recordingsDir, { recursive: true });
+
+      const id = randomUUID();
+      const outputPath = path.join(recordingsDir, `${id}.mp4`);
+      const child = spawn('ffmpeg', [
+        '-hide_banner',
+        '-loglevel', 'error',
+        '-f', 'image2pipe',
+        '-framerate', '10',
+        '-vcodec', 'mjpeg',
+        '-i', 'pipe:0',
+        '-an',
+        '-c:v', 'libx264',
+        '-preset', 'ultrafast',
+        '-pix_fmt', 'yuv420p',
+        '-movflags', '+faststart',
+        '-y', outputPath,
+      ], { stdio: ['pipe', 'ignore', 'pipe'] });
+
+      let stderr = '';
+      child.stderr?.on('data', (chunk: Buffer) => {
+        stderr = `${stderr}${chunk.toString()}`.slice(-2000);
+      });
+      const started = new Promise<void>((resolve, reject) => {
+        child.once('spawn', resolve);
+        child.once('error', reject);
+      });
+      const completion = new Promise<void>((resolve, reject) => {
+        child.once('error', reject);
+        child.once('close', (code) => {
+          if (code === 0) resolve();
+          else reject(new Error(stderr.trim() || `ffmpeg exited with code ${code}`));
+        });
+      });
+      void completion.catch(() => {});
+
+      try {
+        await started;
+      } catch (error) {
+        throw new Error(
+          `Unable to start ffmpeg for video recording: ${
+            error instanceof Error ? error.message : 'unknown process error'
+          }`,
+        );
+      }
+
+      const tabId = ensureTabId(page);
+      const timer = setInterval(() => {
+        const input = child.stdin;
+        if (!latestFrame || !input || input.destroyed || input.writableNeedDrain) return;
+        input.write(Buffer.from(latestFrame.data, 'base64'));
+      }, 100);
+      activeRecording = { id, tabId, child, timer, completion };
+      recordAction({
+        tabId,
+        action: 'record_video_start',
+        source: 'mcp',
+        value: id,
+        url: page.url(),
+      });
+      return { recordingId: id };
+    }
+
+    const recording = activeRecording;
+    if (!recording) throw new Error('No browser video recording is active.');
+    if (requestedTabId !== undefined && recording.tabId !== `tab-${requestedTabId}`) {
+      throw new Error(`The active recording belongs to tab ${recording.tabId}.`);
+    }
+    activeRecording = null;
+    clearInterval(recording.timer);
+    recording.child.stdin?.end();
+    await recording.completion;
+    recordAction({
+      tabId: recording.tabId,
+      action: 'record_video_stop',
+      source: 'mcp',
+      value: recording.id,
+    });
+    return { recordingId: recording.id, url: `/recordings/${recording.id}` };
   }
 
   async function navigatePage(page: Page, url: string): Promise<void> {
@@ -559,6 +1055,7 @@ function registerStreamImplementation(): void {
           ensureTabId(fresh);
           await activatePage(fresh).catch(() => {});
         }
+        if (activePage && !activePage.isClosed()) broadcastSuggestions(activePage);
         await broadcastTabs();
       });
       activatePage(newPage).catch(() => {});
@@ -596,17 +1093,71 @@ function registerStreamImplementation(): void {
       getPage: (tabId) => getPage(tabId === undefined ? undefined : `tab-${tabId}`),
       createTab: async () => {
         const page = await addPage('');
+        const tabId = ensureTabId(page);
+        recordAction({
+          tabId,
+          action: 'newTab',
+          source: 'mcp',
+          value: page.url(),
+          url: page.url(),
+        });
         return {
-          tabId: Number(ensureTabId(page).slice('tab-'.length)),
+          tabId: Number(tabId.slice('tab-'.length)),
           url: page.url(),
           title: await page.title(),
         };
+      },
+      recordAction: ({ tabId, action, selector }) => {
+        const page = getPage(`tab-${tabId}`);
+        if (!page || page.isClosed()) return;
+        recordAction({
+          tabId: ensureTabId(page),
+          action,
+          source: 'mcp',
+          selector,
+          url: page.url(),
+        });
+      },
+      withActionSource: async (tabId, source, action, retainForMs) => {
+        const page = getPage(`tab-${tabId}`);
+        if (!page || page.isClosed()) throw new Error(`No open browser tab ${tabId}.`);
+        return withActionSource(page, source, action, retainForMs);
+      },
+      handleDialog: async (tabId, action, promptText) => {
+        const page = getPage(`tab-${tabId}`);
+        if (!page || page.isClosed()) throw new Error(`No open browser tab ${tabId}.`);
+        const pending = Array.from(pendingDialogs.entries()).find(
+          ([, value]) => value.page === page,
+        );
+        if (!pending) throw new Error(`No open browser dialog on tab ${tabId}.`);
+        await respondToDialog(pending[0], action, promptText, 'mcp');
+      },
+      setDialogMode: (mode) => {
+        dialogMode = mode;
+      },
+      getLastDialog: (tabId) => lastDialogs.get(tabId) || null,
+      setSecretValues: (tabId, values) => {
+        const page = getPage(`tab-${tabId}`);
+        if (!page) return;
+        const secrets = secretValuesByPage.get(page) || new Set<string>();
+        for (const value of values) if (value) secrets.add(value);
+        secretValuesByPage.set(page, secrets);
+      },
+      recordVideo,
+      notifySuggestions: (tabId) => {
+        const page = getPage(`tab-${tabId}`);
+        if (page && !page.isClosed()) broadcastSuggestions(page);
       },
       closeTab: async (tabId) => {
         const page = getPage(`tab-${tabId}`);
         const browserContext = context;
         if (!page || !browserContext) throw new Error(`No open browser tab ${tabId}.`);
-        recordAction({ tabId: ensureTabId(page), action: 'closeTab', url: page.url() });
+        recordAction({
+          tabId: ensureTabId(page),
+          action: 'closeTab',
+          source: 'mcp',
+          url: page.url(),
+        });
         await page.close();
         if (browserContext.pages().length === 0) {
           const fresh = await browserContext.newPage();
@@ -624,21 +1175,48 @@ function registerStreamImplementation(): void {
         if (!url) throw new Error('URL is required.');
         const page = getPage(tabId === undefined ? undefined : `tab-${tabId}`);
         if (!page) throw new Error(`No open browser tab ${tabId}.`);
+        let responseStatus: number | undefined;
         try {
-          await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+          const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+          responseStatus = response?.status();
         } catch (error) {
           const message = error instanceof Error ? error.message : '';
           if (!message.includes('ERR_ABORTED')) throw error;
         }
         await activatePage(page);
         await broadcastTabs();
-        recordAction({ tabId: ensureTabId(page), action: 'goto', value: page.url(), url: page.url() });
+        let pageState = responseStatus === 401 || responseStatus === 403
+          ? 'blocked_denied'
+          : responseStatus === 429
+            ? 'rate_limited'
+            : responseStatus !== undefined && responseStatus >= 500
+              ? 'server_error'
+              : 'ok';
+        if (pageState === 'ok') {
+          try {
+            const content = `${page.url()} ${await page.title()} ${await page.locator('body').innerText()}`.toLowerCase();
+            if (/captcha|verify you are human|unusual traffic|security challenge|bot detection/.test(content)) {
+              pageState = 'blocked_challenge';
+            }
+          } catch {
+            pageState = 'unknown';
+          }
+        }
+        recordAction({
+          tabId: ensureTabId(page),
+          action: 'goto',
+          source: 'mcp',
+          value: page.url(),
+          url: page.url(),
+        });
         return {
           tabId: Number(ensureTabId(page).slice('tab-'.length)),
           url: page.url(),
           title: await page.title(),
+          page_state: pageState,
         };
       },
+      captureScreenshot,
     });
 
   app.get('/health', (_req, res) => {
@@ -656,6 +1234,38 @@ function registerStreamImplementation(): void {
     res.json({ success: true, actions: actionLog });
   });
 
+  app.get('/recordings/:id', (req, res) => {
+    if (!/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(req.params.id)) {
+      return res.status(400).json({ success: false, error: 'Invalid recording id' });
+    }
+    res.sendFile(path.join(recordingsDir, `${req.params.id}.mp4`), (error) => {
+      if (error && !res.headersSent) {
+        const statusCode = 'statusCode' in error &&
+          typeof error.statusCode === 'number' ? error.statusCode : 500;
+        res.status(statusCode === 404 ? 404 : 500).json({
+          success: false,
+          error: statusCode === 404 ? 'Recording not found' : 'Unable to send recording',
+        });
+      }
+    });
+  });
+
+  app.get('/screenshots/:id.png', (req, res) => {
+    if (!/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(req.params.id)) {
+      return res.status(400).json({ success: false, error: 'Invalid screenshot id' });
+    }
+    res.sendFile(path.join(screenshotsDir, `${req.params.id}.png`), (error) => {
+      if (error && !res.headersSent) {
+        const statusCode = 'statusCode' in error &&
+          typeof error.statusCode === 'number' ? error.statusCode : 500;
+        res.status(statusCode === 404 ? 404 : 500).json({
+          success: false,
+          error: statusCode === 404 ? 'Screenshot not found' : 'Unable to send screenshot',
+        });
+      }
+    });
+  });
+
   app.post('/browser/actions/clear', (_req, res) => {
     actionLog.length = 0;
     broadcast({ type: 'actions-cleared' });
@@ -668,28 +1278,33 @@ function registerStreamImplementation(): void {
       dialogs: Array.from(pendingDialogs.entries()).map(([id, pending]) => ({
         id,
         kind: pending.dialog.type(),
-        message: pending.dialog.message(),
-        defaultValue: pending.dialog.type() === 'prompt' ? pending.dialog.defaultValue() : null,
+        message: redactForPage(pending.dialog.message(), pending.page),
+        defaultValue: pending.dialog.type() === 'prompt'
+          ? redactForPage(pending.dialog.defaultValue(), pending.page)
+          : null,
         tabId: ensureTabId(pending.page),
-        url: pending.page.url(),
+        url: redactForPage(pending.page.url(), pending.page),
+        source: pending.source,
       })),
     });
   });
 
   app.post('/browser/dialog/respond', async (req, res) => {
-    const pending = pendingDialogs.get(req.body?.id);
-    if (!pending) return res.status(404).json({ success: false, error: 'Dialog not found' });
     try {
-      if (req.body?.accept) {
-        await pending.dialog.accept(req.body?.promptText);
-      } else {
-        await pending.dialog.dismiss();
-      }
-      pendingDialogs.delete(req.body.id);
-      broadcast({ type: 'dialog-resolved', id: req.body.id });
-      res.json({ success: true, id: req.body.id });
+      const { tabId, kind } = await respondToDialog(
+        req.body?.id,
+        req.body?.accept ? 'accept' : 'dismiss',
+        req.body?.promptText,
+      );
+      res.json({
+        success: true,
+        id: req.body?.id,
+        tabId,
+        action: req.body?.accept ? 'dialog_accept' : 'dialog_dismiss',
+        kind,
+      });
     } catch (error) {
-      res.status(500).json({
+      res.status(error instanceof Error && error.message === 'Dialog not found' ? 404 : 500).json({
         success: false,
         error: error instanceof Error ? error.message : 'Unable to respond to dialog',
       });
@@ -716,6 +1331,13 @@ function registerStreamImplementation(): void {
 
   async function closeBrowserRuntime(): Promise<void> {
     if (browserStartPromise) await browserStartPromise;
+    if (activeRecording) {
+      try {
+        await recordVideo('stop');
+      } catch (error) {
+        console.error('Failed to finish browser video recording during shutdown', error);
+      }
+    }
     await stopScreencast();
     if (browserCDPSession) {
       try {
@@ -765,6 +1387,42 @@ function registerStreamImplementation(): void {
 
   app.get('/browser/tabs', async (_req, res) => {
     res.json(await tabState());
+  });
+
+  app.get('/get-list-of-element', async (req, res) => {
+    const requestedTabId = req.query.tabId;
+    const query = req.query.q;
+    if (
+      (typeof requestedTabId !== 'undefined' && typeof requestedTabId !== 'string') ||
+      (typeof query !== 'undefined' && typeof query !== 'string')
+    ) {
+      return res.status(400).json({ success: false, error: 'Invalid query parameters' });
+    }
+
+    const page = getPage(requestedTabId);
+    if (requestedTabId && !page) {
+      return res.status(404).json({ success: false, error: 'Tab not found' });
+    }
+
+    try {
+      const pageElements: PageElementSuggestion[] = page && !page.isClosed()
+        ? [...await getPageElementSuggestions(page)]
+        : [];
+      const pages = context?.pages() || [];
+      if (page && !page.isClosed()) broadcastSuggestions(page);
+      res.json(
+        buildElementSuggestions(
+          pageElements,
+          pages.length,
+          typeof query === 'string' ? query : '',
+        ),
+      );
+    } catch (error) {
+      res.status(500).json({
+        success: false,
+        error: error instanceof Error ? error.message : 'Unable to list page elements',
+      });
+    }
   });
 
   app.post('/browser/tab/new', async (req, res) => {
@@ -858,6 +1516,7 @@ function registerStreamImplementation(): void {
   });
 
   wss.on('connection', (socket) => {
+    void sendInitialSocketState(socket);
     socket.on('message', async (raw) => {
       let message: BrowserInputMessage;
       try {
@@ -885,19 +1544,12 @@ function registerStreamImplementation(): void {
 
       if (message.type === 'dialog-respond') {
         const dialogId = message.id || '';
-        const pending = pendingDialogs.get(dialogId);
-        if (!pending) {
-          socket.send(JSON.stringify({ type: 'error', message: 'Dialog not found' }));
-          return;
-        }
         try {
-          if (message.accept) {
-            await pending.dialog.accept(message.promptText);
-          } else {
-            await pending.dialog.dismiss();
-          }
-          pendingDialogs.delete(dialogId);
-          broadcast({ type: 'dialog-resolved', id: dialogId });
+          await respondToDialog(
+            dialogId,
+            message.accept ? 'accept' : 'dismiss',
+            message.promptText,
+          );
         } catch (error) {
           socket.send(JSON.stringify({
             type: 'error',

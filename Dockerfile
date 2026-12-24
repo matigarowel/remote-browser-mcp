@@ -4,14 +4,14 @@ WORKDIR /app
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
-      xvfb x11vnc novnc websockify x11-utils x11-xserver-utils && \
+      ffmpeg xvfb x11vnc novnc websockify x11-utils x11-xserver-utils && \
     rm -rf /var/lib/apt/lists/*
 
 COPY package.json package-lock.json ./
 
 RUN npm ci
 
-COPY server.ts novnc.ts mcp.ts tsconfig.json ./
+COPY server.ts novnc.ts mcp.ts browser-mcp-tools.ts element-suggestions.ts tsconfig.json ./
 COPY public ./public
 COPY tests ./tests
 RUN npm run build

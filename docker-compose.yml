@@ -16,8 +16,15 @@ services:
       BROWSER_PROFILE_DIR: /browser-profile
       DISPLAY: ":99"
     volumes:
+      - "E:/Project/Langflow-test-code-gen/dev/:/workspace/codegen/"
       - browser-profile:/browser-profile
     shm_size: "1gb"
 
+    networks:
+      - ai-network
+
 volumes:
   browser-profile:
+
+networks:
+  ai-network:

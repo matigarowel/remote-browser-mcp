@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test dist/tests/mcp.test.js",
+    "test": "npm run build && node --test dist/tests/mcp.test.js dist/tests/element-suggestions.test.js dist/tests/browser-mcp-tools.test.js",
     "start": "npm run build && node dist/server.js"
   },
   "dependencies": {

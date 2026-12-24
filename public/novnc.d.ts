@@ -10,5 +10,7 @@ declare module '*.js' {
     showDotCursor: boolean;
     clipViewport: boolean;
     viewOnly: boolean;
+    focus(): void;
+    clipboardPasteFrom(text: string): void;
   }
 }

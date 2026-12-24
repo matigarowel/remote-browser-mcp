@@ -1,6 +1,15 @@
 #!/bin/bash
 set -e
 
+PROFILE_DIR="${BROWSER_PROFILE_DIR:-/app/dist/.browser-profile}"
+for lock in SingletonLock SingletonSocket SingletonCookie; do
+  lock_path="$PROFILE_DIR/$lock"
+  if [ -L "$lock_path" ]; then
+    echo "Removing stale Chromium profile link: $lock"
+    rm -f "$lock_path"
+  fi
+done
+
 export DISPLAY=:99
 
 echo "Starting Playwright browser service..."

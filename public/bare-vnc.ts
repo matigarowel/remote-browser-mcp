@@ -41,3 +41,41 @@ rfb.resizeSession = false;
 rfb.showDotCursor = false;
 rfb.clipViewport = false;
 rfb.viewOnly = false;
+
+const pasteTarget = document.createElement('textarea');
+pasteTarget.setAttribute('aria-label', 'Paste text to the remote desktop');
+pasteTarget.tabIndex = -1;
+// A focused editable target lets Ctrl+V raise a native paste event without the Clipboard API.
+Object.assign(pasteTarget.style, {
+  position: 'fixed',
+  left: '0',
+  top: '0',
+  width: '1px',
+  height: '1px',
+  padding: '0',
+  border: '0',
+  opacity: '0',
+  pointerEvents: 'none',
+});
+document.body.append(pasteTarget);
+
+screen.addEventListener('keydown', (event: KeyboardEvent) => {
+  if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'v') return;
+
+  event.stopPropagation();
+  pasteTarget.focus({ preventScroll: true });
+}, true);
+
+document.addEventListener('paste', (event: ClipboardEvent) => {
+  if (event.target !== pasteTarget) return;
+  const text = event.clipboardData?.getData('text/plain');
+  if (text === undefined) {
+    rfb.focus();
+    return;
+  }
+
+  event.preventDefault();
+  rfb.clipboardPasteFrom(text);
+  pasteTarget.value = '';
+  rfb.focus();
+});

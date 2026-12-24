@@ -10,5 +10,5 @@
     "esModuleInterop": true,
     "noEmitOnError": true
   },
-  "include": ["server.ts", "novnc.ts", "mcp.ts", "public/**/*.ts", "tests/**/*.ts"]
+  "include": ["server.ts", "novnc.ts", "mcp.ts", "browser-mcp-tools.ts", "public/**/*.ts", "tests/**/*.ts"]
 }
