@@ -10,5 +10,14 @@
     "esModuleInterop": true,
     "noEmitOnError": true
   },
-  "include": ["server.ts", "novnc.ts", "mcp.ts", "laya-mcp.ts", "laya-core/**/*.ts", "browser-mcp-tools.ts", "public/**/*.ts", "tests/**/*.ts"]
+  "include": [
+    "server.ts",
+    "novnc.ts",
+    "laya-mcp.ts",
+    "laya-core/**/*.ts",
+    "browser-core/**/*.ts",
+    "browser-mcp-tools.ts",
+    "element-suggestions.ts",
+    "public/**/*.ts"
+  ]
 }

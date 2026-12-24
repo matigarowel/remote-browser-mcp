@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildElementSuggestions } from '../element-suggestions.js';
+import { buildElementSuggestions } from '../../element-suggestions.js';
 
 test('builds browser and page suggestions without mutating the page cache', () => {
   const pageElements = [

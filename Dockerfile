@@ -11,10 +11,10 @@ COPY package.json package-lock.json ./
 
 RUN npm ci
 
-COPY server.ts novnc.ts mcp.ts laya-mcp.ts browser-mcp-tools.ts element-suggestions.ts tsconfig.json ./
+COPY server.ts novnc.ts laya-mcp.ts browser-mcp-tools.ts element-suggestions.ts tsconfig.json ./
+COPY browser-core ./browser-core
 COPY laya-core ./laya-core
 COPY public ./public
-COPY tests ./tests
 RUN npm run build
 
 COPY start.sh ./

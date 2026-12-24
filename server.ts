@@ -16,8 +16,8 @@ import {
 } from 'playwright';
 import { WebSocketServer, WebSocket } from 'ws';
 import { registerNoVncImplementation } from './novnc.js';
-import { registerMcpImplementation } from './mcp.js';
-import { registerLayaMcpImplementation } from './laya-mcp.js';
+import { registerMcpImplementation } from './browser-core/mcp.js';
+import { getLayaStreamPage, registerLayaMcpImplementation } from './laya-mcp.js';
 import { initializeBrowserPage } from './browser-mcp-tools.js';
 import {
   buildElementSuggestions,
@@ -589,6 +589,8 @@ function registerStreamImplementation(): void {
       return;
     }
     activePage = page;
+    const activeFile = process.env.REMOTE_BROWSER_ACTIVE_FILE || '/tmp/remote-browser-active.json';
+    await fs.writeFile(activeFile, JSON.stringify({ url: page.url(), tabId: ensureTabId(page) }), 'utf8').catch(() => {});
     await startScreencast(page);
     await broadcastTabs();
     broadcastSuggestions(page);
@@ -778,7 +780,7 @@ function registerStreamImplementation(): void {
 
   async function startScreencast(page: Page): Promise<void> {
     await stopScreencast();
-    const browserContext = context;
+    const browserContext = page.context();
     if (!browserContext) throw new Error('Browser context is not started');
     cdpSession = await browserContext.newCDPSession(page);
     const session = cdpSession;
@@ -1008,6 +1010,8 @@ function registerStreamImplementation(): void {
       permissions: ['notifications', 'geolocation', 'clipboard-read', 'clipboard-write'],
       args: [
         '--window-position=0,0',
+        '--remote-debugging-address=127.0.0.1',
+        '--remote-debugging-port=9222',
         '--hide-crash-restore-bubble',
         '--disable-session-crashed-bubble',
         '--disable-features=InfiniteSessionRestore,SessionRestoreInfobar',
@@ -1238,7 +1242,27 @@ function registerStreamImplementation(): void {
         captureScreenshot,
       });
 
-  registerLayaMcpImplementation(app);
+  registerLayaMcpImplementation(
+    app,
+    wss,
+    async () => {
+      const layaPage = await getLayaStreamPage();
+      if (!layaPage) return;
+      await startScreencast(layaPage);
+    },
+    async () => {
+      await startBrowser('');
+      await broadcastTabs();
+      for (let attempt = 0; attempt < 30; attempt++) {
+        try {
+          const response = await fetch('http://127.0.0.1:9222/json/version');
+          if (response.ok) return;
+        } catch {}
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      throw new Error('Browser CDP endpoint did not become ready.');
+    },
+  );
 
   app.get('/health', (_req, res) => {
     res.json({
@@ -1624,17 +1648,45 @@ function registerStreamImplementation(): void {
           const button = message.button === 'right' ? 'right'
             : message.button === 'middle' ? 'middle' : 'left';
           if (message.event === 'move') await page.mouse.move(x, y);
-          if (message.event === 'down') await page.mouse.down({ button, clickCount: message.clickCount || 1 });
+          if (message.event === 'down') {
+            await page.mouse.down({ button, clickCount: message.clickCount || 1 });
+            recordAction({
+              tabId: ensureTabId(page),
+              action: button === 'right' ? 'right_click' : button === 'middle' ? 'middle_click' : 'click',
+              url: page.url(),
+              value: { x, y },
+            });
+          }
           if (message.event === 'up') await page.mouse.up({ button, clickCount: message.clickCount || 1 });
         } else if (message.type === 'wheel') {
           await page.mouse.move(Number(message.x), Number(message.y));
           await page.mouse.wheel(Number(message.deltaX), Number(message.deltaY));
+          recordAction({
+            tabId: ensureTabId(page),
+            action: 'scroll',
+            url: page.url(),
+            value: { x: Number(message.x), y: Number(message.y), deltaX: Number(message.deltaX), deltaY: Number(message.deltaY) },
+          });
         } else if (message.type === 'key') {
-          if (message.event === 'char') await page.keyboard.insertText(String(message.text || ''));
+          if (message.event === 'char') {
+            await page.keyboard.insertText(String(message.text || ''));
+            recordAction({
+              tabId: ensureTabId(page),
+              action: 'fill',
+              url: page.url(),
+              value: String(message.text || ''),
+            });
+          }
           else if (message.event === 'down') await page.keyboard.down(String(message.key));
           else if (message.event === 'up') await page.keyboard.up(String(message.key));
         } else if (message.type === 'paste') {
           await page.keyboard.insertText(String(message.text || '').slice(0, 10000));
+          recordAction({
+            tabId: ensureTabId(page),
+            action: 'fill',
+            url: page.url(),
+            value: String(message.text || '').slice(0, 10000),
+          });
         }
       } catch (error) {
         socket.send(JSON.stringify({
@@ -1674,6 +1726,10 @@ function registerStreamImplementation(): void {
   };
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);
+
+  void startBrowser('').catch((error: unknown) => {
+    console.error('Unable to launch browser at startup:', error);
+  });
 }
 
 registerStreamImplementation();

@@ -29,6 +29,7 @@ import {
   type Page,
 } from "playwright";
 import { existsSync } from "node:fs";
+import { rmSync } from "node:fs";
 import type {
   ConsoleMessageRecord,
   DialogRecord,
@@ -643,11 +644,41 @@ export class BrowserSession {
   }
 
   private async launch(): Promise<Page> {
+    const cdpUrl = process.env.LAYA_CDP_URL?.trim();
+    if (cdpUrl && this.options.engine === "chromium") {
+      const browser = await chromium.connectOverCDP(cdpUrl);
+      let context = browser.contexts()[0];
+      if (!context) {
+        context = await browser.newContext({ viewport: this.options.viewport });
+      }
+      context.setDefaultTimeout(this.options.actionTimeoutMs);
+      context.setDefaultNavigationTimeout(this.options.navigationTimeoutMs);
+      this.browser = browser;
+      this.context = context;
+      context.on("page", (newPage) => this.registerPage(newPage, { activate: false }));
+      const existingPages = context.pages();
+      const page = existingPages[0] ?? await context.newPage();
+      this.registerPage(page, { activate: true });
+      this.effectiveHeadless = this.options.headless;
+      if (this.overlay.isEnabled()) await this.overlay.install(context, [page]);
+      return page;
+    }
+    const profileDir = process.env.LAYA_PROFILE_DIR?.trim();
+    if (profileDir && this.options.engine === "chromium") {
+      for (const lock of ["SingletonLock", "SingletonSocket", "SingletonCookie"]) {
+        try {
+          rmSync(`${profileDir}/${lock}`, { force: true });
+        } catch {}
+      }
+    }
     // Only Chromium honours a `channel`; firefox/webkit have no channel concept, so we
     // pass it only for chromium and keep every other launch option identical across engines.
     const useChannel = this.options.engine === "chromium" && this.options.channel;
     const launchOptions = {
       ...(useChannel ? { channel: this.options.channel } : {}),
+      ...(this.options.engine === "chromium" && profileDir
+        ? { args: [`--user-data-dir=${profileDir}`] }
+        : {}),
     };
     // (Issue 1) A HEADED Chromium launch opens a real OS window whose size is independent of
     // the context viewport, so a larger window renders the fixed-viewport page smaller than
@@ -660,6 +691,7 @@ export class BrowserSession {
         ? {
             args: [
               `--window-size=${this.options.viewport.width},${this.options.viewport.height}`,
+              ...(profileDir ? [`--user-data-dir=${profileDir}`] : []),
               "--hide-crash-restore-bubble",
               "--disable-session-crashed-bubble",
               "--disable-features=InfiniteSessionRestore,SessionRestoreInfobar",
@@ -690,6 +722,8 @@ export class BrowserSession {
         ...(this.options.engine === "chromium"
           ? {
               args: [
+                ...(profileDir ? [`--user-data-dir=${profileDir}`] : []),
+                ...(profileDir ? [`--user-data-dir=${profileDir}`] : []),
                 "--hide-crash-restore-bubble",
                 "--disable-session-crashed-bubble",
                 "--disable-features=InfiniteSessionRestore,SessionRestoreInfobar",
@@ -1085,6 +1119,14 @@ export class BrowserSession {
   /** Make an already-tracked (or newly-seen) page the active tab. */
   activatePage(page: Page): void {
     this.registerPage(page, { activate: true });
+  }
+
+  async syncActivePage(url: string): Promise<void> {
+    if (!url) return;
+    await this.getPage();
+    const context = await this.getContext();
+    const page = context.pages().find((candidate) => candidate.url() === url);
+    if (page) this.activatePage(page);
   }
 
   async selectTab(index: number): Promise<void> {
