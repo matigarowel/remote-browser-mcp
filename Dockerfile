@@ -1,4 +1,4 @@
-FROM mcr.microsoft.com/playwright:v1.58.2-noble
+FROM mcr.microsoft.com/playwright:v1.63.0-noble
 
 WORKDIR /app
 
@@ -11,7 +11,8 @@ COPY package.json package-lock.json ./
 
 RUN npm ci
 
-COPY server.ts novnc.ts mcp.ts browser-mcp-tools.ts element-suggestions.ts tsconfig.json ./
+COPY server.ts novnc.ts mcp.ts laya-mcp.ts browser-mcp-tools.ts element-suggestions.ts tsconfig.json ./
+COPY laya-core ./laya-core
 COPY public ./public
 COPY tests ./tests
 RUN npm run build

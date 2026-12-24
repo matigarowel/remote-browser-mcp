@@ -17,6 +17,7 @@ import {
 import { WebSocketServer, WebSocket } from 'ws';
 import { registerNoVncImplementation } from './novnc.js';
 import { registerMcpImplementation } from './mcp.js';
+import { registerLayaMcpImplementation } from './laya-mcp.js';
 import { initializeBrowserPage } from './browser-mcp-tools.js';
 import {
   buildElementSuggestions,
@@ -981,6 +982,21 @@ function registerStreamImplementation(): void {
     const profileDir = process.env.BROWSER_PROFILE_DIR ||
       path.join(__dirname, '.browser-profile');
     await fs.mkdir(profileDir, { recursive: true });
+    const preferencesPath = path.join(profileDir, 'Default', 'Preferences');
+    try {
+      await fs.mkdir(path.dirname(preferencesPath), { recursive: true });
+      let preferences: Record<string, unknown> = {};
+      try {
+        preferences = JSON.parse(await fs.readFile(preferencesPath, 'utf8')) as Record<string, unknown>;
+      } catch (error) {
+        if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+      }
+      preferences.exit_type = 'Normal';
+      preferences.exited_cleanly = true;
+      await fs.writeFile(preferencesPath, `${JSON.stringify(preferences)}\n`, 'utf8');
+    } catch (error) {
+      console.warn('Unable to normalize Chromium restore preferences:', error);
+    }
 
     const headless = isHeadless();
     const browserContext = await chromium.launchPersistentContext(profileDir, {
@@ -992,6 +1008,9 @@ function registerStreamImplementation(): void {
       permissions: ['notifications', 'geolocation', 'clipboard-read', 'clipboard-write'],
       args: [
         '--window-position=0,0',
+        '--hide-crash-restore-bubble',
+        '--disable-session-crashed-bubble',
+        '--disable-features=InfiniteSessionRestore,SessionRestoreInfobar',
         '--disable-blink-features=AutomationControlled',
         '--disable-dev-tools',
         '--no-sandbox',
@@ -999,7 +1018,7 @@ function registerStreamImplementation(): void {
         '--disable-gpu',
         '--disable-popup-blocking',
       ],
-      ignoreDefaultArgs: ['--enable-automation'],
+      ignoreDefaultArgs: ['--enable-automation', '--restore-last-session'],
     });
     context = browserContext;
     browser = browserContext.browser();
@@ -1216,8 +1235,10 @@ function registerStreamImplementation(): void {
           page_state: pageState,
         };
       },
-      captureScreenshot,
-    });
+        captureScreenshot,
+      });
+
+  registerLayaMcpImplementation(app);
 
   app.get('/health', (_req, res) => {
     res.json({

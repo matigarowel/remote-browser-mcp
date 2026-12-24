@@ -82,6 +82,28 @@ export interface BrowserMcpRuntime {
 
 const injectedSecrets = new Map<number, string[]>();
 
+const RBMCP_TOOL_NAMES = new Set([
+  'tabs_context_mcp',
+  'tabs_create_mcp',
+  'tabs_close_mcp',
+  'navigate',
+  'read_page',
+  'get_page_text',
+  'find',
+  'form_input',
+  'computer',
+  'read_console_messages',
+  'read_network_requests',
+  'file_upload',
+  'resize_window',
+  'javascript_tool',
+  'browser_batch',
+]);
+
+function exposedToolName(name: string): string {
+  return RBMCP_TOOL_NAMES.has(name) ? `rbmcp-${name}` : name;
+}
+
 const navigateSchema = z.object({
   url: z.string().min(1),
   tabId: z.number().int().positive().optional(),
@@ -644,7 +666,7 @@ function createMcpServer(runtime: BrowserMcpRuntime): McpServer {
   ): void {
     const execute: ToolHandler = async (input) => handler(schema.parse(input));
     dispatch.set(name, execute);
-    mcp.registerTool<never, z.ZodObject<T>>(name, {
+    mcp.registerTool<never, z.ZodObject<T>>(exposedToolName(name), {
       title,
       description,
       inputSchema: schema,
@@ -1338,7 +1360,7 @@ function createMcpServer(runtime: BrowserMcpRuntime): McpServer {
       const content: CallToolResult['content'] = [];
       for (let index = 0; index < actions.length; index++) {
         const step = actions[index];
-        const name = step.name.split('__').pop() || step.name;
+        const name = (step.name.split('__').pop() || step.name).replace(/^rbmcp-/, '');
         const handler = name === 'browser_batch' ? undefined : dispatch.get(name);
         if (!handler) {
           content.push({ type: 'text', text: `Step ${index + 1} (${name}) failed: unknown tool or nested browser_batch.` });

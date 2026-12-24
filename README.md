@@ -109,11 +109,15 @@ For VS Code, add this to `.vscode/mcp.json`:
 
 ## MCP tools
 
-- Extension-compatible tools: `tabs_context_mcp`, `tabs_create_mcp`,
-  `tabs_close_mcp`, `navigate`, `read_page`, `get_page_text`, `find`,
-  `form_input`, `computer`, `read_console_messages`,
-  `read_network_requests`, `file_upload`, `resize_window`, `javascript_tool`,
-  and `browser_batch`
+- Curated browser tools are exposed with the `rbmcp-` prefix (for example,
+  `rbmcp-navigate` and `rbmcp-computer`). Additional tools registered by this
+  server that are not in that curated set keep their existing names.
+- Curated extension-compatible tools: `rbmcp-tabs_context_mcp`,
+  `rbmcp-tabs_create_mcp`, `rbmcp-tabs_close_mcp`, `rbmcp-navigate`,
+  `rbmcp-read_page`, `rbmcp-get_page_text`, `rbmcp-find`, `rbmcp-form_input`,
+  `rbmcp-computer`, `rbmcp-read_console_messages`,
+  `rbmcp-read_network_requests`, `rbmcp-file_upload`, `rbmcp-resize_window`,
+  `rbmcp-javascript_tool`, and `rbmcp-browser_batch`
 - `read_page` emits document-scoped refs. Use a ref with `computer`,
   `form_input`, `file_upload`, or `download`; read the page again after
   navigation because old refs are rejected. `computer` also accepts page

@@ -9,9 +9,11 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
+    "@receptron/laya": "^0.1.2",
     "cors": "^2.8.6",
     "express": "^4.21.2",
-    "playwright": "1.58.2",
+    "onnxruntime-node": "^1.30.0",
+    "playwright": "^1.63.0",
     "ws": "^8.18.3",
     "zod": "^4.6.7"
   },

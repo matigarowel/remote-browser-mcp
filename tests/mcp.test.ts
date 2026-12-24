@@ -91,10 +91,11 @@ test('Streamable HTTP exposes browser tools and routes calls to the shared runti
     const { tools } = await client.listTools();
     const toolNames = new Set(tools.map((tool) => tool.name));
     for (const name of [
-      'tabs_context_mcp', 'tabs_create_mcp', 'tabs_close_mcp', 'navigate',
-      'read_page', 'get_page_text', 'find', 'form_input', 'computer',
-      'read_console_messages', 'read_network_requests', 'file_upload',
-      'resize_window', 'javascript_tool', 'browser_batch',
+      'rbmcp-tabs_context_mcp', 'rbmcp-tabs_create_mcp', 'rbmcp-tabs_close_mcp',
+      'rbmcp-navigate', 'rbmcp-read_page', 'rbmcp-get_page_text', 'rbmcp-find',
+      'rbmcp-form_input', 'rbmcp-computer', 'rbmcp-read_console_messages',
+      'rbmcp-read_network_requests', 'rbmcp-file_upload', 'rbmcp-resize_window',
+      'rbmcp-javascript_tool', 'rbmcp-browser_batch',
       'get_network_request', 'login', 'wait_for', 'download', 'list_frames',
       'switch_frame', 'set_dialog_mode', 'last_dialog', 'run_recipe',
     ]) {
@@ -110,19 +111,19 @@ test('Streamable HTTP exposes browser tools and routes calls to the shared runti
       assert(Array.isArray(required), `missing required arguments for ${name}`);
       return required.sort();
     };
-    assert.deepEqual(propertiesFor('navigate'), ['read', 'reason', 'tabId', 'url']);
-    assert.deepEqual(requiredFor('navigate'), ['url']);
-    assert.deepEqual(propertiesFor('read_page'), [
+    assert.deepEqual(propertiesFor('rbmcp-navigate'), ['read', 'reason', 'tabId', 'url']);
+    assert.deepEqual(requiredFor('rbmcp-navigate'), ['url']);
+    assert.deepEqual(propertiesFor('rbmcp-read_page'), [
       'boxes', 'depth', 'filter', 'max_chars', 'ref_id', 'tabId',
     ]);
-    assert.deepEqual(propertiesFor('computer'), [
+    assert.deepEqual(propertiesFor('rbmcp-computer'), [
       'action', 'coordinate', 'duration', 'modifiers', 'read', 'ref', 'region',
       'repeat', 'save_to_disk', 'scale', 'scroll_amount', 'scroll_direction',
       'start_coordinate', 'tabId', 'text',
     ]);
-    assert.deepEqual(requiredFor('computer'), ['action', 'tabId']);
-    assert.deepEqual(propertiesFor('file_upload'), ['paths', 'ref', 'tabId']);
-    assert.deepEqual(requiredFor('file_upload'), ['paths', 'ref', 'tabId']);
+    assert.deepEqual(requiredFor('rbmcp-computer'), ['action', 'tabId']);
+    assert.deepEqual(propertiesFor('rbmcp-file_upload'), ['paths', 'ref', 'tabId']);
+    assert.deepEqual(requiredFor('rbmcp-file_upload'), ['paths', 'ref', 'tabId']);
     assert.deepEqual(propertiesFor('get_network_request'), [
       'index', 'part', 'path', 'raw_headers', 'reason', 'tabId',
     ]);
@@ -131,16 +132,27 @@ test('Streamable HTTP exposes browser tools and routes calls to the shared runti
     assert(tools.some((tool) => tool.name === 'screenshot'));
     assert(tools.some((tool) => tool.name === 'record_video'));
     assert(tools.some((tool) => tool.name === 'handle_dialog'));
-    assert(tools.some((tool) => tool.name === 'browser_batch'));
+    assert(tools.some((tool) => tool.name === 'rbmcp-browser_batch'));
 
-    const tabs = await client.callTool({ name: 'tabs_context_mcp', arguments: {} });
+    const tabs = await client.callTool({ name: 'rbmcp-tabs_context_mcp', arguments: {} });
     assert.match(firstText(tabs), /"tabId": 7/);
 
     const navigation = await client.callTool({
-      name: 'navigate',
+      name: 'rbmcp-navigate',
       arguments: { url: 'https://example.com', tabId: 7 },
     });
     assert.match(firstText(navigation), /"url": "https:\/\/example\.com"/);
+
+    const batch = await client.callTool({
+      name: 'rbmcp-browser_batch',
+      arguments: {
+        actions: [{
+          name: 'rbmcp-navigate',
+          input: { url: 'https://example.org', tabId: 7 },
+        }],
+      },
+    });
+    assert.match(JSON.stringify(batch), /example\.org/);
 
     const screenshot = await client.callTool({
       name: 'screenshot',
@@ -165,7 +177,7 @@ test('Streamable HTTP exposes browser tools and routes calls to the shared runti
     });
 
     const computerScreenshot = await client.callTool({
-      name: 'computer',
+      name: 'rbmcp-computer',
       arguments: { tabId: 7, action: 'screenshot' },
     });
     assert(Array.isArray(computerScreenshot.content));
@@ -176,7 +188,7 @@ test('Streamable HTTP exposes browser tools and routes calls to the shared runti
     );
 
     const dialogTrigger = await client.callTool({
-      name: 'computer',
+      name: 'rbmcp-computer',
       arguments: { tabId: 7, action: 'left_click', selector: 'a' },
     });
     assert.match(firstText(dialogTrigger), /A browser dialog opened/);
@@ -188,7 +200,7 @@ test('Streamable HTTP exposes browser tools and routes calls to the shared runti
     assert.match(firstText(dialog), /"action": "dialog_accept"/);
 
     await client.callTool({
-      name: 'computer',
+      name: 'rbmcp-computer',
       arguments: { tabId: 7, action: 'left_click', selector: 'a' },
     });
     await client.callTool({
